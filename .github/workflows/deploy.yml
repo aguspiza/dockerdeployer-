@@ -1,0 +1,93 @@
+name: Deploy Changed Services
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'services/**'
+  workflow_dispatch:
+    inputs:
+      service:
+        description: 'Service directory to force-deploy (e.g. services/myapp)'
+        required: false
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  detect-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.detect.outputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - run: pip install -e .
+
+      - id: detect
+        run: |
+          if [ -n "${{ github.event.inputs.service }}" ]; then
+            # Force-deploy a specific service
+            python -c "
+          import json, yaml, sys
+          from pathlib import Path
+          svc = Path('${{ github.event.inputs.service }}')
+          deploy = yaml.safe_load((svc / 'deploy.yml').read_text())
+          print(json.dumps([{'name': svc.name, 'path': str(svc), 'environment': deploy.get('environment', 'prod')}]))
+          " > /tmp/changed.json
+          else
+            python -m deployer.diff --output-json > /tmp/changed.json
+          fi
+          echo "services=$(cat /tmp/changed.json)" >> $GITHUB_OUTPUT
+
+  deploy:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.services != '[]' && needs.detect-changes.outputs.services != ''
+    runs-on: ubuntu-latest
+    environment: ${{ matrix.service.environment }}
+    strategy:
+      matrix:
+        service: ${{ fromJson(needs.detect-changes.outputs.services) }}
+      max-parallel: 2
+      fail-fast: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - run: pip install -e .
+
+      - name: Deploy ${{ matrix.service.name }}
+        env:
+          # SSH keys: credential name from deploy.yml maps to SSH_KEY_<NAME_UPPERCASED>
+          # Add all your credential secrets here. Example:
+          # SSH_KEY_PROD_KEY: ${{ secrets.SSH_KEY_PROD_KEY }}
+          # SSH_KEY_STAGING_KEY: ${{ secrets.SSH_KEY_STAGING_KEY }}
+          # PROD_KNOWN_HOSTS: ${{ secrets.PROD_KNOWN_HOSTS }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          dockerdeployer deploy ${{ matrix.service.path }} \
+            --environment ${{ matrix.service.environment }}
+
+      - name: Notify on failure
+        if: failure()
+        run: |
+          dockerdeployer notify \
+            --service ${{ matrix.service.name }} \
+            --status failed \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            || true
+        env:
+          SLACK_WEBHOOK_PROD: ${{ secrets.SLACK_WEBHOOK_PROD }}
+          SLACK_WEBHOOK_STAGING: ${{ secrets.SLACK_WEBHOOK_STAGING }}

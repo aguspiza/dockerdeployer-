@@ -1,0 +1,12 @@
+variables:
+  DATABASE_URL: "${STAGING_DATABASE_URL}"
+  REDIS_URL: "${STAGING_REDIS_URL:-redis://redis:6379}"
+  LOG_LEVEL: "debug"
+
+registry:
+  url: ghcr.io
+  credential: registry-staging
+
+ssh_defaults:
+  user: deploy
+  known_hosts_secret: STAGING_KNOWN_HOSTS

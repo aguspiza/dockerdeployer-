@@ -1,0 +1,72 @@
+service: myapp
+environment: prod
+
+target:
+  host: prod-server-01.example.com
+  port: 22
+  user: deploy
+  credential: prod-key
+  working_dir: /opt/stacks/myapp
+
+accessories:
+  proxy:
+    enabled: true
+    type: traefik
+    domain: myapp.example.com
+    port: 3000
+    tls:
+      enabled: true
+      provider: letsencrypt
+      email: ops@example.com
+    middleware:
+      - type: compress
+      - type: rate-limit
+        requests: 100
+        period: 1m
+
+  monitoring:
+    enabled: true
+    type: prometheus
+    scrape_path: /metrics
+    scrape_port: 9090
+    labels:
+      team: platform
+
+  logging:
+    enabled: true
+    type: loki
+    labels:
+      app: myapp
+      env: prod
+
+  healthcheck:
+    enabled: true
+    path: /health
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    on_failure: rollback
+
+deploy:
+  strategy: recreate
+  pull_policy: always
+  timeout: 300
+
+  pre_hooks:
+    - name: run-migrations
+      command: "docker compose run --rm app python manage.py migrate"
+      on_failure: abort
+
+  post_hooks:
+    - name: smoke-test
+      command: "curl -sf https://myapp.example.com/health"
+      on_failure: rollback
+
+  rollback:
+    enabled: true
+    keep_versions: 3
+
+notify:
+  on: [success, failure, rollback]
+  slack:
+    webhook_secret: slack-webhook-prod
